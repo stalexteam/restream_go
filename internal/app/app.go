@@ -102,6 +102,7 @@ func Main() {
 	}
 
 	mtxCtl := mtx.NewController(baseDir)
+	mtxCtl.OnUnexpectedExit = manager.OnMediaMTXLost
 	server := api.NewServer(api.Deps{
 		Manager: manager, Media: store, Hub: hub,
 		BaseDir: baseDir, ConfigPath: configPath, Token: token,

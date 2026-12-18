@@ -125,7 +125,7 @@ func TestRelayReaderStopsOnEOF(t *testing.T) {
 	w.Close()
 
 	done := make(chan struct{})
-	go func() { defer close(done); p.ReadRelay(r) }()
+	go func() { defer close(done); p.ReadRelay(r, nil) }()
 	select {
 	case <-done:
 	case <-time.After(3 * time.Second):
@@ -154,7 +154,7 @@ func TestRelayReaderStallAndResume(t *testing.T) {
 
 	writeFLVPrologue(t, w)
 	done := make(chan struct{})
-	go func() { defer close(done); p.ReadRelay(r) }()
+	go func() { defer close(done); p.ReadRelay(r, nil) }()
 
 	select {
 	case <-stalled:

@@ -44,6 +44,7 @@ func (s *stubNodes) SetFailed(v bool)  { s.failed = v }
 
 func (s *stubNodes) SetActive(source string)        { s.call("set_active " + source) }
 func (s *stubNodes) ResetTimeline()                 { s.call("reset_timeline") }
+func (s *stubNodes) ResetOutputHistory()            { s.call("reset_output_history") }
 func (s *stubNodes) RequestSwitch()                 { s.call("request_switch") }
 func (s *stubNodes) PendingSource() string          { return "" }
 func (s *stubNodes) SecondsSinceRelayData() float64 { return 0 }
@@ -290,6 +291,61 @@ func TestMachineSwitchesOffWhenFallbackUnusable(t *testing.T) {
 				t.Error("вихід не погашено")
 			}
 		})
+	}
+}
+
+// Every end of a broadcast forgets which outputs were reached, so the next
+// broadcast detects an invalid key again.
+func TestMachineForgetsOutputHistoryWhenTheBroadcastEnds(t *testing.T) {
+	cases := []struct {
+		name string
+		end  func(m *Machine)
+	}{
+		{"halt", func(m *Machine) { m.Halt() }},
+		{"unreachable", func(m *Machine) { m.OnOutFlapping(true) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			n := &stubNodes{}
+			m := stubMachine(t, n)
+			m.OnSourceAvailable()
+			m.settle()
+			before := len(n.taken())
+
+			tc.end(m)
+			m.settle()
+
+			if !hasCall(n.taken()[before:], "reset_output_history") {
+				t.Errorf("calls after the end %v lack reset_output_history", n.taken()[before:])
+			}
+		})
+	}
+}
+
+// A new key or server is a new destination: the old one being reachable says
+// nothing about it, so a typo entered mid-broadcast is still caught.
+func TestMachineForgetsOutputHistoryWhenTheDestinationChanges(t *testing.T) {
+	n := &stubNodes{}
+	m := stubMachine(t, n)
+	m.OnSourceAvailable()
+	m.settle()
+	before := len(n.taken())
+
+	m.UpdateCredentials("rtmp://ingest.example/app", "a-new-key", "", "")
+	m.settle()
+
+	calls := n.taken()[before:]
+	bounce, reset := -1, -1
+	for i, c := range calls {
+		switch c {
+		case "out.bounce":
+			bounce = i
+		case "reset_output_history":
+			reset = i
+		}
+	}
+	if bounce < 0 || reset < bounce {
+		t.Errorf("calls %v: want out.bounce followed by reset_output_history", calls)
 	}
 }
 

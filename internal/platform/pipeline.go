@@ -101,6 +101,14 @@ type Pipeline struct {
 	audioMap atomic.Pointer[[]int]
 	url      atomic.Pointer[string]
 	failed   atomic.Bool
+	// reached — the output held a connection past EverSucceededThreshold at
+	// some point this broadcast. Out.Start forgets its own record, so without
+	// this a bounce mid-broadcast turns one failed reconnect into "never
+	// reached" and takes a working platform off air.
+	reached atomic.Bool
+	// relayDown — the relay feed was reported lost (stall, or a run that ended
+	// on its own) and its return not yet reported; shared across relay runs.
+	relayDown atomic.Bool
 
 	credMu     sync.Mutex
 	server     string
@@ -255,23 +263,50 @@ func (p *Pipeline) StartOutput() {
 
 // StopOutput — порт _stop_output.
 func (p *Pipeline) StopOutput() {
+	p.noteReached()
 	p.Out.Stop(StopTimeout)
 	p.Switcher.UnregisterSink(p.Spec.Name)
 }
 
-// OutputAlive — порт _output_alive.
+// OutputAlive — порт _output_alive, plus whether the output was reached
+// earlier this broadcast.
 func (p *Pipeline) OutputAlive() bool {
-	return !p.failed.Load() && (p.Out.EverRanLong() || p.Out.IsRunning())
+	p.noteReached()
+	return !p.failed.Load() && (p.reached.Load() || p.Out.IsRunning())
 }
 
 // BounceOutput — рестарт лише цього виходу з новим URL.
 func (p *Pipeline) BounceOutput() {
+	p.noteReached()
 	p.Out.Stop(StopTimeout)
 	p.Out.Start()
 }
 
-func (p *Pipeline) StartRelay() { p.Relay.Start() }
-func (p *Pipeline) StopRelay()  { p.Relay.Stop(StopTimeout) }
+// noteReached records that the output has held a connection long enough to
+// count as reached: a long run that ended, or the one in progress. Called
+// before anything that restarts the output, since Out.Start forgets both.
+func (p *Pipeline) noteReached() {
+	if p.Out.EverRanLong() || p.Out.UptimeSec() >= proc.EverSucceededThreshold.Seconds() {
+		p.reached.Store(true)
+	}
+}
+
+// ResetOutputHistory forgets that the output was reached: at the end of a
+// broadcast, and when the destination (URL/key) changes.
+func (p *Pipeline) ResetOutputHistory() { p.reached.Store(false) }
+
+// StartRelay / StopRelay also drop a pending relay-lost report: from here on
+// the hooks drive the recovery (source available -> resume with the End
+// segment), and a resume raised by the relay reader would race it.
+func (p *Pipeline) StartRelay() {
+	p.relayDown.Store(false)
+	p.Relay.Start()
+}
+
+func (p *Pipeline) StopRelay() {
+	p.relayDown.Store(false)
+	p.Relay.Stop(StopTimeout)
+}
 
 // Shutdown — порт shutdown без state-полів.
 func (p *Pipeline) Shutdown() {
@@ -462,42 +497,71 @@ func (p *Pipeline) newRelay(tag string) *proc.Supervisor {
 	}
 	return proc.NewSupervisor("relay-"+tag, p.relayArgs, p.deps.LogDir, proc.Options{
 		CaptureStdout: true,
-		OnStart:       func(s *proc.Started) { go p.ReadRelay(s.Stdout) },
+		OnStart:       func(s *proc.Started) { go p.ReadRelay(s.Stdout, s.Wanted) },
 	})
 }
 
 // ReadRelay читає один запуск relay до EOF і розкладає теги по канонічному
 // таймлайну згідно з режимом Spec.Plan.
-func (p *Pipeline) ReadRelay(stdout io.Reader) {
+//
+// wanted reports whether the supervisor still wants this run (nil: treat the
+// end as deliberate). A run that delivered data and then ended while still
+// wanted is a lost feed (ffmpeg died, MediaMTX went away): it is reported as
+// a stall, so the platform switches to the backup video instead of staying
+// LIVE with nothing to send.
+func (p *Pipeline) ReadRelay(stdout io.Reader, wanted func() bool) {
 	var timeout time.Duration
 	if p.deps.ReadTimeout != nil {
 		timeout = p.deps.ReadTimeout()
 	}
 	startedAt := time.Now()
 	log.Printf("[%s] relay reader started (stall timeout %s)", p.Spec.Name, timeout)
+	// Tags arrive on this goroutine (the readers call back synchronously).
+	delivered := false
+	onData := func() {
+		if !delivered {
+			delivered = true
+			// A new run counts its media time from zero again.
+			p.Switcher.SourceRestarted("relay")
+		}
+		p.relayBack()
+	}
 	var err error
 	if p.Spec.Plan.Mode == route.ModePlainFLV {
-		err = flv.ReadTags(stdout, "relay", p.forwardFLV, &flv.ReadTagsOptions{
+		forward := func(source string, tagType byte, timestamp uint32, payload []byte) {
+			onData()
+			p.forwardFLV(source, tagType, timestamp, payload)
+		}
+		err = flv.ReadTags(stdout, "relay", forward, &flv.ReadTagsOptions{
 			ReadTimeout: timeout,
-			OnStall:     p.relayStalled,
-			OnResume:    p.relayResumed,
+			OnStall:     p.relayLost,
+			OnResume:    p.relayBack,
 		})
 	} else {
-		err = ts.ReadTags(stdout, p.NewRouter().Route, &ts.ReadTagsOptions{
+		routeTag := p.NewRouter().Route
+		forward := func(role string, tagType byte, timestamp int64, payload []byte) {
+			onData()
+			routeTag(role, tagType, timestamp, payload)
+		}
+		err = ts.ReadTags(stdout, forward, &ts.ReadTagsOptions{
 			ReadTimeout:    timeout,
-			OnStall:        p.relayStalled,
-			OnResume:       p.relayResumed,
+			OnStall:        p.relayLost,
+			OnResume:       p.relayBack,
 			AllVideoTracks: p.Spec.Plan.AllVideoTracks,
 		})
 	}
-	// An end of stream raises no stall event: the platform only reacts to it
-	// through the MediaMTX unavailable hook, so this line is the only trace.
 	reason := "end of stream"
 	if err != nil {
 		reason = err.Error()
 	}
 	log.Printf("[%s] relay reader ended after %.1fs: %s (%.1fs since the last relay data)",
 		p.Spec.Name, time.Since(startedAt).Seconds(), reason, p.Switcher.SecondsSinceRelayData())
+	// A run with no data (ffmpeg could not connect yet) lost nothing: the
+	// start of a broadcast must not flip to the backup video.
+	if delivered && wanted != nil && wanted() {
+		log.Printf("[%s] the relay run ended on its own -> treating the relay feed as lost", p.Spec.Name)
+		p.relayLost()
+	}
 }
 
 // NewRouter — роутер режиму цього конвеєра; фіксовані режими беруть поточні
@@ -531,19 +595,30 @@ func (p *Pipeline) forwardFLV(source string, tagType byte, timestamp uint32, pay
 
 // --- колбеки ---
 
-func (p *Pipeline) relayStalled() {
-	if p.OnRelayStalled != nil {
+// relayLost / relayBack report a lost relay feed and its return, once each and
+// across runs: the run that died cannot report the recovery, so the first data
+// of the restarted run does.
+func (p *Pipeline) relayLost() {
+	if p.relayDown.CompareAndSwap(false, true) && p.OnRelayStalled != nil {
 		p.OnRelayStalled()
 	}
 }
 
-func (p *Pipeline) relayResumed() {
-	if p.OnRelayResumed != nil {
+func (p *Pipeline) relayBack() {
+	if p.relayDown.Load() && p.relayDown.CompareAndSwap(true, false) && p.OnRelayResumed != nil {
 		p.OnRelayResumed()
 	}
 }
 
 func (p *Pipeline) outFlapping(neverSucceeded bool) {
+	p.noteReached()
+	if neverSucceeded && p.reached.Load() {
+		// Out.Start forgot the earlier connection; the platform is not
+		// unreachable, it is a reconnect failing -- keep retrying.
+		log.Printf("[%s] the output was reached earlier this broadcast -> "+
+			"treating the failed reconnect as a network problem, not an invalid URL/key", p.Spec.Name)
+		neverSucceeded = false
+	}
 	if p.OnOutFlapping != nil {
 		p.OnOutFlapping(neverSucceeded)
 	}

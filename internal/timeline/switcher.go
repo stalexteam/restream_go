@@ -189,6 +189,19 @@ func (s *Switcher) Reset() {
 	s.lastRelayDataAt.Store(0)
 }
 
+// SourceRestarted tells the timeline that source starts its media time over:
+// every relay run counts from zero again. Keeping the old offset would place
+// the new tags before the ones already sent, and the per-track monotonic guard
+// would drop them until the new run outlasted the previous one. The source is
+// re-anchored like a source switch: on its next keyframe.
+func (s *Switcher) SourceRestarted(source string) {
+	s.timelineMu.Lock()
+	defer s.timelineMu.Unlock()
+	if s.outputSource == source {
+		s.outputSource = noneSourceKey
+	}
+}
+
 // RequestSwitch — відкладене перемикання: source стає активним лише на його
 // першому ready-keyframe. notBefore (nil = немає) — keyframe-и РАНІШЕ цієї
 // миті ігноруються, озброєння лишається чинним.

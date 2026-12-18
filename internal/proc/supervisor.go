@@ -284,7 +284,13 @@ func (s *Supervisor) runSupervised(done chan struct{}, epoch uint64) {
 			log.Printf("ffmpeg[%s] started (pid=%d)", s.name, c.pid())
 			release()
 			prev = c
-			s.fireOnStart(c.started())
+			started := c.started()
+			started.Wanted = func() bool {
+				s.mu.Lock()
+				defer s.mu.Unlock()
+				return s.wantedLocked(epoch)
+			}
+			s.fireOnStart(started)
 			c.wait()
 		}
 		ranFor := time.Since(startedAt)

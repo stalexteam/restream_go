@@ -20,6 +20,13 @@ import (
 const (
 	defaultStopTimeout       = 5 * time.Second
 	defaultStartupCheckDelay = 1 * time.Second
+
+	// The pause before relaunching a MediaMTX that died on its own doubles
+	// with every quick death, up to the max; a run of healthyRunThreshold or
+	// longer starts it over.
+	defaultRestartBackoffMin = 1 * time.Second
+	defaultRestartBackoffMax = 30 * time.Second
+	healthyRunThreshold      = 30 * time.Second
 )
 
 // Controller володіє ЄДИНИМ живим MediaMTX-процесом контролера (inventory
@@ -38,8 +45,18 @@ type Controller struct {
 	stopTimeout       time.Duration
 	startupCheckDelay time.Duration
 
-	mu   sync.Mutex
-	proc *runningProc
+	// OnUnexpectedExit runs after MediaMTX died on its own, before it is
+	// relaunched (without c.mu held). Everything that was publishing or
+	// reading is gone, and a dead MediaMTX sends no unavailable hooks for it.
+	// Set it before the first Restart.
+	OnUnexpectedExit func()
+
+	restartBackoffMin time.Duration
+	restartBackoffMax time.Duration
+
+	mu      sync.Mutex
+	proc    *runningProc
+	backoff time.Duration
 }
 
 type runningProc struct {
@@ -86,6 +103,8 @@ func NewController(baseDir string) *Controller {
 		pidPath:           filepath.Join(baseDir, "tmp", ".mediamtx.pid"),
 		stopTimeout:       defaultStopTimeout,
 		startupCheckDelay: defaultStartupCheckDelay,
+		restartBackoffMin: defaultRestartBackoffMin,
+		restartBackoffMax: defaultRestartBackoffMax,
 	}
 }
 
@@ -162,16 +181,17 @@ func (c *Controller) startLocked() error {
 	startedAt := time.Now()
 	go func() {
 		err := cmd.Wait()
-		ranFor := time.Since(startedAt).Seconds()
+		ranFor := time.Since(startedAt)
 		if p.stopping.Load() {
 			log.Printf("mediamtx (pid=%d) stopped after %.0fs: %s",
-				cmd.Process.Pid, ranFor, exitText(cmd, err))
-		} else {
-			log.Printf("mediamtx (pid=%d) exited UNEXPECTEDLY after %.0fs: %s -- it is not restarted "+
-				"automatically, no source can publish until it is; check %s",
-				cmd.Process.Pid, ranFor, exitText(cmd, err), c.logPath)
+				cmd.Process.Pid, ranFor.Seconds(), exitText(cmd, err))
+			close(p.exited)
+			return
 		}
+		log.Printf("mediamtx (pid=%d) exited UNEXPECTEDLY after %.0fs: %s -- relaunching it; check %s",
+			cmd.Process.Pid, ranFor.Seconds(), exitText(cmd, err), c.logPath)
 		close(p.exited)
+		c.relaunchAfter(p, ranFor)
 	}()
 	c.proc = p
 	log.Printf("mediamtx restarted (pid=%d)", cmd.Process.Pid)
@@ -180,6 +200,47 @@ func (c *Controller) startLocked() error {
 		log.Printf("mediamtx failed to start after restart (pid=%d) -- check %s", cmd.Process.Pid, c.logPath)
 	}
 	return nil
+}
+
+// relaunchAfter brings MediaMTX back after p died on its own. Stop or Restart
+// in the meantime win: they replace c.proc, and the relaunch is dropped.
+func (c *Controller) relaunchAfter(p *runningProc, ranFor time.Duration) {
+	if c.OnUnexpectedExit != nil {
+		c.OnUnexpectedExit()
+	}
+	c.mu.Lock()
+	delay := c.nextBackoffLocked(ranFor)
+	c.mu.Unlock()
+	for {
+		log.Printf("relaunching mediamtx in %.1fs", delay.Seconds())
+		time.Sleep(delay)
+		c.mu.Lock()
+		if c.proc != p {
+			c.mu.Unlock()
+			log.Printf("mediamtx was stopped or restarted meanwhile -- dropping the relaunch")
+			return
+		}
+		_ = p.logFile.Close()
+		err := c.startLocked()
+		if err == nil {
+			c.mu.Unlock()
+			return
+		}
+		// c.proc is still the dead p: Stop/Restart keep winning over the retry.
+		delay = c.nextBackoffLocked(0)
+		c.mu.Unlock()
+		log.Printf("could not relaunch mediamtx: %v", err)
+	}
+}
+
+// nextBackoffLocked — the pause before the next relaunch.
+func (c *Controller) nextBackoffLocked(ranFor time.Duration) time.Duration {
+	if c.backoff == 0 || ranFor >= healthyRunThreshold {
+		c.backoff = c.restartBackoffMin
+	} else {
+		c.backoff = min(c.backoff*2, c.restartBackoffMax)
+	}
+	return c.backoff
 }
 
 // exitText describes how the process ended ("exit status 1", "signal: killed").

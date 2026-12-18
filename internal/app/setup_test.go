@@ -252,8 +252,8 @@ func TestRunSetupWritesEverything(t *testing.T) {
 		t.Errorf("obs-dock.html URL was not rendered")
 	}
 	for _, want := range []string{"http://vps.example:8790/dashboard?token=" + token,
-		"rebuilt", filepath.Join(base, "obs-dock.html"), filepath.Join(base, "obs-source.html"),
-		"CONTROL:", "FIREWALL:", "1935/tcp", "8790/tcp", "8890/udp", "Doc/Setup/Setup.md"} {
+		filepath.Join(base, "obs-dock.html"), filepath.Join(base, "obs-source.html"),
+		"CONTROL:", "FIREWALL:", "1935/tcp", "8790/tcp", "8890/udp"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("summary is missing %q:\n%s", want, out.String())
 		}

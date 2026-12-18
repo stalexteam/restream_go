@@ -343,6 +343,11 @@ func (m *Machine) UpdateCredentials(server, key, streamID, passphrase string) {
 		if changed && m.effectiveEnabled() && m.onAir() {
 			m.nodes.BounceOutput() // bounce лише цієї площадки з новим URL
 		}
+		if changed {
+			// A new destination has to prove itself: the old one being
+			// reachable says nothing about a mistyped key.
+			m.nodes.ResetOutputHistory()
+		}
 	})
 }
 
@@ -628,6 +633,7 @@ func (m *Machine) teardownClean() {
 	m.nodes.BackupStop()
 	m.nodes.StopOutput()
 	m.nodes.ResetTimeline()
+	m.nodes.ResetOutputHistory()
 	m.cancelOracle()
 	m.setState(StateOffline)
 }
@@ -639,6 +645,7 @@ func (m *Machine) giveUpOnUnreachable() {
 	m.nodes.BackupStop()
 	m.nodes.StopOutput()
 	m.nodes.ResetTimeline()
+	m.nodes.ResetOutputHistory()
 	m.cancelOracle()
 	m.halted = true
 	m.setState(StateOffline)

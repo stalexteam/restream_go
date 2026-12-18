@@ -16,6 +16,11 @@ type Started struct {
 	PID    int
 	Stdin  io.WriteCloser
 	Stdout io.Reader
+	// Wanted reports whether the supervisor still wants this launch: false
+	// once Stop was called or a later Start superseded it. A reader of the
+	// launch's output uses it to tell a process that died on its own from one
+	// we stopped.
+	Wanted func() bool
 }
 
 type spawnSpec struct {

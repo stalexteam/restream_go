@@ -75,14 +75,29 @@ func (m *Manager) OnPlatformGaveUp(platformName string) {
 		"The broadcast keeps going on the others.")
 }
 
-// anyPlatformAliveLocked — «жива» = обидва гейти відкриті, не failed, не OFFLINE.
+// anyPlatformAliveLocked — «жива» = обидва гейти відкриті, не failed, and
+// either on air or about to be: its source is already publishing and its
+// contract check is still running. Stopping OBS then would take that platform
+// down with the one that gave up.
 func (m *Manager) anyPlatformAliveLocked() bool {
 	for _, e := range m.platforms.Values() {
-		if e.rt.EffectiveEnabled() && !e.rt.Failed() && e.rt.State() != stateOffline {
+		if !e.rt.EffectiveEnabled() || e.rt.Failed() {
+			continue
+		}
+		if e.rt.State() != stateOffline {
+			return true
+		}
+		if src, ok := m.sources.Get(e.sourceName); ok && src.checkPendingLocked() {
 			return true
 		}
 	}
 	return false
+}
+
+// checkPendingLocked — the source is publishing and its contract check has not
+// finished: its platforms start as soon as it passes.
+func (s *Source) checkPendingLocked() bool {
+	return s.available && !s.validated && s.contractError == ""
 }
 
 func (m *Manager) anyPlatformActiveLocked() bool {
@@ -200,6 +215,30 @@ func (m *Manager) OnMediaMTXConnectTimeout() {
 		"consider raising it in Settings")
 	m.emitEvent("warning",
 		"The source didn't finish connecting in time -- try raising the connect timeout in Settings")
+}
+
+// OnMediaMTXLost — MediaMTX died on its own. Every publisher and reader went
+// with it, and a dead MediaMTX sends no unavailable hooks: run them here, so
+// the platforms fall back to the backup video and the session timer starts
+// exactly as for a real disconnect. The restarted MediaMTX sends a fresh
+// available hook once the source reconnects.
+func (m *Manager) OnMediaMTXLost() {
+	m.mu.Lock()
+	var paths []string
+	for _, src := range m.sources.Values() {
+		if src.available && src.activePath != "" {
+			paths = append(paths, src.activePath)
+		}
+	}
+	m.mu.Unlock()
+	if len(paths) == 0 {
+		log.Printf("mediamtx is gone -- no source was publishing")
+		return
+	}
+	for _, path := range paths {
+		log.Printf("mediamtx is gone -> treating %s as unpublished", path)
+		m.OnUnavailable(path)
+	}
 }
 
 // --- сесійний offline-таймер ---
