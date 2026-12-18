@@ -473,20 +473,31 @@ func (p *Pipeline) ReadRelay(stdout io.Reader) {
 	if p.deps.ReadTimeout != nil {
 		timeout = p.deps.ReadTimeout()
 	}
+	startedAt := time.Now()
+	log.Printf("[%s] relay reader started (stall timeout %s)", p.Spec.Name, timeout)
+	var err error
 	if p.Spec.Plan.Mode == route.ModePlainFLV {
-		_ = flv.ReadTags(stdout, "relay", p.forwardFLV, &flv.ReadTagsOptions{
+		err = flv.ReadTags(stdout, "relay", p.forwardFLV, &flv.ReadTagsOptions{
 			ReadTimeout: timeout,
 			OnStall:     p.relayStalled,
 			OnResume:    p.relayResumed,
 		})
-		return
+	} else {
+		err = ts.ReadTags(stdout, p.NewRouter().Route, &ts.ReadTagsOptions{
+			ReadTimeout:    timeout,
+			OnStall:        p.relayStalled,
+			OnResume:       p.relayResumed,
+			AllVideoTracks: p.Spec.Plan.AllVideoTracks,
+		})
 	}
-	_ = ts.ReadTags(stdout, p.NewRouter().Route, &ts.ReadTagsOptions{
-		ReadTimeout:    timeout,
-		OnStall:        p.relayStalled,
-		OnResume:       p.relayResumed,
-		AllVideoTracks: p.Spec.Plan.AllVideoTracks,
-	})
+	// An end of stream raises no stall event: the platform only reacts to it
+	// through the MediaMTX unavailable hook, so this line is the only trace.
+	reason := "end of stream"
+	if err != nil {
+		reason = err.Error()
+	}
+	log.Printf("[%s] relay reader ended after %.1fs: %s (%.1fs since the last relay data)",
+		p.Spec.Name, time.Since(startedAt).Seconds(), reason, p.Switcher.SecondsSinceRelayData())
 }
 
 // NewRouter — роутер режиму цього конвеєра; фіксовані режими беруть поточні

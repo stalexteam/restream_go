@@ -2,8 +2,10 @@ package proc
 
 import (
 	"io"
+	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -91,6 +93,10 @@ func spawnExec(spec spawnSpec) (child, error) {
 
 	go func() {
 		_ = cmd.Wait()
+		// The exit status tells a clean stop from a crash or an OOM kill ("signal: killed").
+		if cmd.ProcessState != nil {
+			log.Printf("%s (pid=%d) exited: %s", filepath.Base(spec.args[0]), cmd.Process.Pid, cmd.ProcessState)
+		}
 		c.exited.Store(true)
 		close(c.done)
 	}()

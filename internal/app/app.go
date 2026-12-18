@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,6 +28,9 @@ import (
 // mtxKeys — рівно ті ключі конфіга, які читає mtx.Render.
 var mtxKeys = []string{"obs_pass", "internal_pass", "connect_timeout_ms", "read_timeout_ms",
 	"mediamtx_rtmp_port", "mediamtx_srt_port", "listen_port"}
+
+// Version is the release number; build.sh stamps it in with -ldflags -X.
+var Version = "dev"
 
 func Main() {
 	baseDir := baseDirFromExecutable()
@@ -64,6 +69,10 @@ func Main() {
 		fmt.Fprintf(os.Stderr, "Could not open log file %s: %v\n", logPath, err)
 		os.Exit(1)
 	}
+	// A restart in the middle of a broadcast shows up as a second copy of this line.
+	log.Printf("restreamd %s starting: pid=%d, %s/%s, %s, base=%s",
+		Version, os.Getpid(), runtime.GOOS, runtime.GOARCH, runtime.Version(), baseDir)
+	setupCrashLog(filepath.Join(logDir, "crash.log"))
 
 	// listen_* читаються ДО Manager: після New конфіг мутують чужі горутини.
 	hostText := pyStr(config.GetOr("listen_host", "0.0.0.0"))
@@ -100,6 +109,7 @@ func Main() {
 	})
 
 	go mtx.Watch(filepath.Join(logDir, "mediamtx.log"), manager.OnMediaMTXConnectTimeout, nil)
+	go manager.LogStatusLoop(control.StatusLogInterval)
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -187,6 +197,20 @@ func mtxConfig(m *control.Manager) map[string]any {
 		}
 	}
 	return out
+}
+
+// setupCrashLog mirrors the runtime's fatal output (an unrecovered panic with
+// all goroutine stacks) into a file: without it the trace only reaches stderr,
+// i.e. the journal under systemd and nowhere at all on a manual start.
+func setupCrashLog(path string) {
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		log.Printf("could not open the crash log %s: %v", path, err)
+		return
+	}
+	if err := debug.SetCrashOutput(file, debug.CrashOptions{}); err != nil {
+		log.Printf("could not route crash output to %s: %v", path, err)
+	}
 }
 
 func setupLogging(path string) error {

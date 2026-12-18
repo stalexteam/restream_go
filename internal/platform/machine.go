@@ -370,7 +370,12 @@ func (m *Machine) ApplyPreset() {
 // на МОМЕНТ ВИКЛИКУ (лок-фрі): сам знос виконується горутиною-власником.
 func (m *Machine) Halt() bool {
 	wasActive := m.snap.Load().state != StateOffline
-	m.post("halt", m.teardownClean)
+	m.post("halt", func() {
+		if m.state != StateOffline {
+			log.Printf("[%s] halt requested while %s -> taking the platform off air", m.name, m.state)
+		}
+		m.teardownClean()
+	})
 	return wasActive
 }
 
@@ -532,6 +537,7 @@ func (m *Machine) onSourceUnavailable() {
 	if m.state == StateOffline {
 		return
 	}
+	log.Printf("[%s] source went unavailable while %s", m.name, m.state)
 
 	if m.state == StateFallback {
 		if m.nodes.IsResuming() {
@@ -576,6 +582,7 @@ func (m *Machine) onSourceUnavailable() {
 
 func (m *Machine) onRelayStalled() {
 	if m.state != StateLive {
+		log.Printf("[%s] relay stalled while %s -- nothing to do", m.name, m.state)
 		return
 	}
 	if m.isAux() && (m.gracefulRecent() || !m.mainSessionLive()) {
@@ -599,6 +606,7 @@ func (m *Machine) onRelayStalled() {
 
 func (m *Machine) onRelayResumed() {
 	if m.state != StateFallback {
+		log.Printf("[%s] relay data resumed while %s -- nothing to do", m.name, m.state)
 		return
 	}
 	log.Printf("[%s] data from relay resumed -> waiting for a keyframe for a seamless switch back", m.name)
@@ -714,6 +722,9 @@ func (m *Machine) onOutFlapping(neverSucceeded bool) {
 // --- стан / детектор штатного стопу ---
 
 func (m *Machine) setState(newState State) {
+	if newState != m.state {
+		log.Printf("[%s] state %s -> %s", m.name, m.state, newState)
+	}
 	m.state = newState
 	m.stateSince = m.wall()
 	m.publish()

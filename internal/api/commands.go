@@ -66,6 +66,7 @@ func (s *Server) handleCommand(c *wsConn, payload []byte) {
 		s.reply(c, pongReply{Type: "pong", T: t})
 	case "register_source":
 		obsID := stringOnly(message, "obs_id")
+		log.Printf("obs-source connected to /ws (obs session id %q)", obsID)
 		s.d.Hub.MarkSource(c)
 		s.d.Manager.ReportOBSSession(obsID)
 		if s.d.Manager.IsSessionHalted(obsID) {

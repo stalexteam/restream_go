@@ -294,8 +294,8 @@ func (c *RtmpPushClient) runSupervised(done chan struct{}, epoch uint64) {
 		}
 		c.restartCount++
 		c.mu.Unlock()
-		log.Printf("rtmp-push[%s] connection ended unexpectedly, retrying in %.1fs",
-			c.name, c.restartBackoff.Seconds())
+		log.Printf("rtmp-push[%s] connection ended unexpectedly after %.1fs, retrying in %.1fs",
+			c.name, ranFor.Seconds(), c.restartBackoff.Seconds())
 		time.Sleep(c.restartBackoff)
 	}
 }

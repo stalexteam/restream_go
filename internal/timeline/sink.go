@@ -1,6 +1,7 @@
 package timeline
 
 import (
+	"log"
 	"sync"
 
 	"restream_go/internal/wire/flv"
@@ -125,6 +126,9 @@ func (s *OutputSink) Offer(tagType byte, ts int64, payload []byte) {
 	if len(s.queue) >= s.maxlen {
 		// Платформа не встигає: застарілий хвіст лише збільшує відставання,
 		// тож чистимо чергу й ресинкнемось на наступному keyframe.
+		log.Printf("[%s] output queue overflow -- dropping %d queued tags (the platform upload "+
+			"can't keep up), resyncing on the next keyframe; %d dropped so far",
+			s.name, len(s.queue), s.dropped+len(s.queue))
 		s.dropped += len(s.queue) // теги, не події переповнення
 		s.queue = nil
 		s.overflow = true

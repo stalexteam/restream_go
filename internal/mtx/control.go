@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"restream_go/internal/proc"
@@ -45,6 +46,8 @@ type runningProc struct {
 	cmd     *exec.Cmd
 	logFile *os.File
 	exited  chan struct{}
+	// stopping marks an exit we asked for, so the exit log can tell it from a crash.
+	stopping atomic.Bool
 }
 
 // ConfigPath — mediamtx.yml у tmp/ інсталяції; на WSL-шарі MediaMTX гине на
@@ -115,6 +118,7 @@ func (c *Controller) stopLocked() {
 		return
 	}
 	c.proc = nil
+	p.stopping.Store(true)
 
 	log.Printf("stopping mediamtx (pid=%d) for restart", p.cmd.Process.Pid)
 	proc.TerminateProc(p.cmd)
@@ -155,8 +159,18 @@ func (c *Controller) startLocked() error {
 	}
 
 	p := &runningProc{cmd: cmd, logFile: logFile, exited: make(chan struct{})}
+	startedAt := time.Now()
 	go func() {
-		_ = cmd.Wait()
+		err := cmd.Wait()
+		ranFor := time.Since(startedAt).Seconds()
+		if p.stopping.Load() {
+			log.Printf("mediamtx (pid=%d) stopped after %.0fs: %s",
+				cmd.Process.Pid, ranFor, exitText(cmd, err))
+		} else {
+			log.Printf("mediamtx (pid=%d) exited UNEXPECTEDLY after %.0fs: %s -- it is not restarted "+
+				"automatically, no source can publish until it is; check %s",
+				cmd.Process.Pid, ranFor, exitText(cmd, err), c.logPath)
+		}
 		close(p.exited)
 	}()
 	c.proc = p
@@ -166,6 +180,17 @@ func (c *Controller) startLocked() error {
 		log.Printf("mediamtx failed to start after restart (pid=%d) -- check %s", cmd.Process.Pid, c.logPath)
 	}
 	return nil
+}
+
+// exitText describes how the process ended ("exit status 1", "signal: killed").
+func exitText(cmd *exec.Cmd, err error) string {
+	if cmd.ProcessState != nil {
+		return cmd.ProcessState.String()
+	}
+	if err != nil {
+		return err.Error()
+	}
+	return "unknown"
 }
 
 // exitedWithin — true, якщо ch закрився (процес завершився) ДО спливання d.

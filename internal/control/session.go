@@ -32,6 +32,7 @@ func (m *Manager) OnPlatformStalled(platformName string) {
 		return
 	}
 	if m.sessionState.Load() == int32(stateLive) {
+		log.Printf("platform %s reports a stalled relay -> session LIVE -> FALLBACK", platformName)
 		m.setSessionState(stateFallback)
 		m.scheduleSessionTimeoutLocked()
 		m.notify()
@@ -47,6 +48,8 @@ func (m *Manager) OnPlatformRecovered(platformName string) {
 		return
 	}
 	if m.sessionState.Load() == int32(stateFallback) {
+		log.Printf("platform %s is back on the live feed -> session FALLBACK -> LIVE, offline timer cancelled",
+			platformName)
 		m.setSessionState(stateLive)
 		m.cancelSessionTimeoutLocked()
 		m.notify()
@@ -102,6 +105,10 @@ func (m *Manager) OnManualStop() {
 	now := m.clock.Now()
 	m.gracefulStopAt.Store(&now)
 	wasActive := m.sessionState.Load() != int32(stateOffline)
+	// Logged unconditionally: OBS sends this on ANY streaming -> not streaming
+	// transition (a click on Stop, but also an output that failed on its own).
+	log.Printf("stop_broadcast received from obs-source (session %s) -> treating it as a deliberate stop",
+		platform.State(m.sessionState.Load()))
 	m.setSessionState(stateOffline)
 	m.cancelSessionTimeoutLocked()
 	defaultName := ""
@@ -169,7 +176,8 @@ func (m *Manager) isCurrentSessionHaltedLocked() bool {
 
 // OnOBSStreamingStarted — obs-source.html повідомив про старт стриму.
 func (m *Manager) OnOBSStreamingStarted() {
-	log.Printf("OBS reports streaming started (obs-source.html)")
+	log.Printf("OBS reports streaming started (obs-source.html, session %s)",
+		platform.State(m.sessionState.Load()))
 }
 
 // OnMediaMTXConnectTimeout — MediaMTX закрив з'єднання по readTimeout, не
@@ -201,6 +209,7 @@ func (m *Manager) scheduleSessionTimeoutLocked() {
 	timeoutSec := intOr(m.config, "offline_timeout_sec", DefaultOfflineTimeoutSec)
 	deadline := m.wall() + float64(timeoutSec)
 	m.fallbackDeadline = &deadline
+	log.Printf("session offline timer armed: the broadcast ends in %d s unless the source comes back", timeoutSec)
 	m.timeoutTimer = m.timers("session", floatSeconds(float64(timeoutSec)), m.onSessionTimeout)
 }
 

@@ -20,14 +20,15 @@ case "${VERSION}" in
   *) echo "==> ERROR: ${VERSION_FILE} must hold MAJOR.MINOR.PATCH, got '${VERSION}'" >&2; exit 1 ;;
 esac
 echo "==> Version ${VERSION}"
+LDFLAGS="-X restream_go/internal/app.Version=${VERSION}"
 
-GOOS=linux GOARCH=amd64 "${GO}" build -o "${OUT}/restreamd" .
+GOOS=linux GOARCH=amd64 "${GO}" build -ldflags "${LDFLAGS}" -o "${OUT}/restreamd" .
 cp "${ROOT}/internal/scripts/install.sh.template" "${OUT}/install.sh"
 chmod +x "${OUT}/restreamd" "${OUT}/install.sh"
 
 # Іконку в PE вносить .syso; лінкер шукає його в каталозі main-пакета.
 "${GO}" run internal/assets/mkicon.go
-GOOS=windows GOARCH=amd64 "${GO}" build -o "${OUT}/restreamd.exe" .
+GOOS=windows GOARCH=amd64 "${GO}" build -ldflags "${LDFLAGS}" -o "${OUT}/restreamd.exe" .
 cp "${ROOT}/internal/scripts/install.ps1.template" "${OUT}/install.ps1"
 
 LINUX_ARCHIVE="build_${VERSION}_linux64.tar.gz"

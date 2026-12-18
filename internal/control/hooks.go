@@ -3,6 +3,8 @@ package control
 import (
 	"log"
 	"strings"
+
+	"restream_go/internal/platform"
 )
 
 // SourceForPath — хук MediaMTX -> source. Точний збіг, а для EB-source-ів
@@ -60,6 +62,8 @@ func (m *Manager) OnAvailable(path string) {
 		m.mu.Unlock()
 		return
 	}
+	log.Printf("available hook: path=%s source=%s (session %s) -> checking the stream against its declaration",
+		path, source.name, platform.State(m.sessionState.Load()))
 	m.abortWarm()
 	source.available = true
 	source.activePath = path
@@ -90,6 +94,8 @@ func (m *Manager) OnUnavailable(path string) {
 		log.Printf("unavailable hook for unknown path %s -- ignoring", pyRepr(path))
 		return
 	}
+	log.Printf("unavailable hook: path=%s source=%s (session %s, was available: %t, validated: %t)",
+		path, source.name, platform.State(m.sessionState.Load()), source.available, source.validated)
 	source.available = false
 	source.validated = false
 	source.hasAvailableSince = false
@@ -103,6 +109,7 @@ func (m *Manager) OnUnavailable(path string) {
 	// Сесію веде дефолтний source: обрив під час LIVE відкриває вікно
 	// очікування повернення.
 	if source.isDefault && m.sessionState.Load() == int32(stateLive) {
+		log.Printf("default source %s is gone -> session LIVE -> FALLBACK", source.name)
 		m.setSessionState(stateFallback)
 		m.scheduleSessionTimeoutLocked()
 	}

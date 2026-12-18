@@ -281,6 +281,7 @@ func (s *Supervisor) runSupervised(done chan struct{}, epoch uint64) {
 			s.proc = c
 			s.startedAt = startedAt
 			s.mu.Unlock()
+			log.Printf("ffmpeg[%s] started (pid=%d)", s.name, c.pid())
 			release()
 			prev = c
 			s.fireOnStart(c.started())
@@ -332,8 +333,8 @@ func (s *Supervisor) runSupervised(done chan struct{}, epoch uint64) {
 		}
 		s.restartCount++
 		s.mu.Unlock()
-		log.Printf("ffmpeg[%s] exited unexpectedly, restarting in %.1fs",
-			s.name, s.restartBackoff.Seconds())
+		log.Printf("ffmpeg[%s] exited unexpectedly after %.1fs, restarting in %.1fs",
+			s.name, ranFor.Seconds(), s.restartBackoff.Seconds())
 		s.sleep(s.restartBackoff)
 	}
 }
